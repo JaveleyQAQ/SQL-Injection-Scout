@@ -9,6 +9,7 @@ import model.logentry.LogEntry
 import model.logentry.ModifiedLogEntry
 import processor.http.HttpInterceptor
 import ui.components.LogViewPanel
+import ui.components.UnreadTabIndicator
 
 
 class MyExtension : BurpExtension, ExtensionUnloadingHandler{
@@ -18,20 +19,29 @@ class MyExtension : BurpExtension, ExtensionUnloadingHandler{
     private lateinit var httpInterceptor: HttpInterceptor
     private lateinit var dataPersistence: DataPersistence
     private lateinit var logViewPanel: LogViewPanel
+    private lateinit var unreadTabIndicator: UnreadTabIndicator
     private  var config: Configs = Configs.INSTANCE
 
     override fun initialize(api: MontoyaApi) {
         this.api = api
         api.extension().setName(config.extensionName)
 
+        // SQL Scout Tab 标题高亮（未读提示）
+        val suiteTabTitle = "SQL Scout"
+        unreadTabIndicator = UnreadTabIndicator(suiteTabTitle)
+
         dataPersistence = DataPersistence(api)  // 先初始化数据持久化
         logs = LogEntry(api)
         modifiedLog = ModifiedLogEntry(logs)
-        httpInterceptor = HttpInterceptor(logs, api, modifiedLog)
+        httpInterceptor = HttpInterceptor(logs, api, modifiedLog) {
+            unreadTabIndicator.markUnread()
+        }
         logViewPanel = LogViewPanel(api, logs, modifiedLog, httpInterceptor,dataPersistence)
 
         // 注册HTTP处理器和UI
-        api.userInterface().registerSuiteTab("SQL Scout",logViewPanel.buildUI() )
+        val suiteTabComponent = logViewPanel.buildUI()
+        api.userInterface().registerSuiteTab(suiteTabTitle, suiteTabComponent)
+        unreadTabIndicator.attach(suiteTabComponent)
         api.http().registerHttpHandler(httpInterceptor)
         api.userInterface().registerContextMenuItemsProvider(SiteMapContextMenuItemsProvider(api, httpInterceptor))
 

@@ -27,6 +27,7 @@ SQL Injection Scout 是一个用于 Burp Suite 的扩展，专为帮助安全研
     - （搭配[CaA](https://github.com/gh0stkey/CaA)使用本插件的`Hidden Params`功能）
 - **支持多层嵌套`JSON`**：支持自定义参数名称扫描嵌套 JSON 格式内容（示例：`{"a":"{\"b\":\"1\"}"}`）
 - 在`Site map`/`HTTP history`/`Logger`面板添加右键菜单，支持检测站点**单个**与**所有**请求
+- **Dashboard 联动**：检测到 SQL 错误时上报至 Burp Suite Issue，并在 `SQL Scout` 标签页显示未读高亮提示
 ## ✅️ 安装
 
 1. 确保已安装 [Burp Suite](https://portswigger.net/burp)。
