@@ -87,7 +87,6 @@ class LogEntry(val api: MontoyaApi) : AbstractTableModel() {
     }
 
     private fun getFlagDisplay(entry: LogEntryModel): String = when {
-        entry.hasVulnerability && entry.isChecked -> "\uD83D\uDD25"
         entry.hasVulnerability -> "\uD83D\uDD25"
         entry.interesting -> "✓"
         entry.isChecked -> " "
@@ -102,7 +101,9 @@ class LogEntry(val api: MontoyaApi) : AbstractTableModel() {
             entry.hasVulnerability = hasVulnerability
             val rowIndex = entries.indexOf(entry)
             if (rowIndex != -1) {
-                fireTableCellUpdated(rowIndex, columnNames.indexOf("Flag"))
+                SwingUtilities.invokeLater {
+                    fireTableCellUpdated(rowIndex, columnNames.indexOf("Flag"))
+                }
             }
         }
     }

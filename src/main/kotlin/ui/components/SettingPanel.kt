@@ -30,6 +30,7 @@ class SettingPanel(private val dataPersistence: DataPersistence) : JPanel() {
     private val txtMaxParam = createTextField(configs.maxAllowedParameterCount.toString()) { it.toIntOrNull()?.let { v -> configs.maxAllowedParameterCount = v; save() } }
     private val txtFixedInterval = createTextField(configs.fixedIntervalTime.toString()) { it.toLongOrNull()?.let { v -> configs.fixedIntervalTime = v; save() } }
     private val txtRandomDelay = createTextField(configs.randomCheckTimer.toString()) { it.toLongOrNull()?.let { v -> configs.randomCheckTimer = v; save() } }
+    private val txtScanTimeout = createTextField(configs.scanTimeout.toString()) { it.toLongOrNull()?.let { v -> configs.scanTimeout = v; save() } }
 
     // 过滤设置
     private val txtNeverScanRegex = createTextField(configs.neverScanRegex) { configs.neverScanRegex = it; save() }
@@ -66,6 +67,7 @@ class SettingPanel(private val dataPersistence: DataPersistence) : JPanel() {
         "Max Param Count:" to "Maximum number of parameters to scan in a single request",
         "Fixed Interval (ms):" to "Fixed interval between scan requests in milliseconds",
         "Random Delay (ms):" to "Additional random delay added to fixed interval for each request",
+        "Scan Timeout (ms):" to "Maximum time to wait for a scan before marking it as finished (ms)",
         "Never Scan URI Regex:" to "URLs matching these regular expressions will be skipped (e.g.'(delete|logout)' )",
         "Nested JSON Key:" to "Input parameters containing nested JSON strings (e.g.'biz_content').",
         "SQL Payloads" to "SQL injection payloads to test against parameters",
@@ -210,6 +212,7 @@ class SettingPanel(private val dataPersistence: DataPersistence) : JPanel() {
         addConfigRow(basicGroup, "Max Param Count:", txtMaxParam)
         addConfigRow(basicGroup, "Fixed Interval (ms):", txtFixedInterval)
         addConfigRow(basicGroup, "Random Delay (ms):", txtRandomDelay)
+        addConfigRow(basicGroup, "Scan Timeout (ms):", txtScanTimeout)
         panel.add(basicGroup)
         panel.add(Box.createVerticalStrut(15))
 
@@ -364,6 +367,7 @@ class SettingPanel(private val dataPersistence: DataPersistence) : JPanel() {
         configs.maxAllowedParameterCount = newConfig.maxAllowedParameterCount
         configs.fixedIntervalTime = newConfig.fixedIntervalTime
         configs.randomCheckTimer = newConfig.randomCheckTimer
+        configs.scanTimeout = newConfig.scanTimeout
 
         configs.neverScanRegex = newConfig.neverScanRegex ?: ""
         configs.nestedJsonParams = newConfig.nestedJsonParams ?: ""
@@ -397,6 +401,7 @@ class SettingPanel(private val dataPersistence: DataPersistence) : JPanel() {
             txtMaxParam.text = configs.maxAllowedParameterCount.toString()
             txtFixedInterval.text = configs.fixedIntervalTime.toString()
             txtRandomDelay.text = configs.randomCheckTimer.toString()
+            txtScanTimeout.text = configs.scanTimeout.toString()
             txtNeverScanRegex.text = configs.neverScanRegex
             txtNestedJsonKey.text = configs.nestedJsonParams
 

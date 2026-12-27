@@ -3,6 +3,7 @@ package utils
 import burp.api.montoya.core.Marker
 import burp.api.montoya.core.ToolType
 import burp.api.montoya.http.handler.HttpResponseReceived
+import burp.api.montoya.http.message.ContentType
 import burp.api.montoya.http.message.HttpRequestResponse
 import burp.api.montoya.http.message.params.HttpParameterType
 import burp.api.montoya.http.message.params.ParsedHttpParameter
@@ -16,6 +17,7 @@ import model.logentry.ModifiedLogDataModel
 import java.math.BigInteger
 import java.security.MessageDigest
 import java.util.regex.Pattern
+import java.util.regex.PatternSyntaxException
 import kotlin.collections.map
 
 class RequestResponseUtils {
@@ -42,9 +44,13 @@ class RequestResponseUtils {
 //        println("开始检查 checkErrorSQLException ")
         val cleanedText = text.replace("\\n|\\r|\\r\\n".toRegex(), "")
         for (rule in configs.ERROR_SYNTAX) {
-            val pattern = Pattern.compile(rule, Pattern.CASE_INSENSITIVE)
-            if (pattern.matcher(cleanedText).find()) {
-                return rule
+            try {
+                val pattern = Pattern.compile(rule, Pattern.CASE_INSENSITIVE)
+                if (pattern.matcher(cleanedText).find()) {
+                    return rule
+                }
+            } catch (_: PatternSyntaxException) {
+                // 忽略用户/内置规则中可能出现的非法正则，避免影响其他规则匹配
             }
         }
         return ""
@@ -98,16 +104,13 @@ class RequestResponseUtils {
 
         // 3. 检查 响应 状态码 配置选项
         val response = httpRequestResponse.response()
-        if (isAllowedResponseType(httpRequestResponse.response())
+        if (isAllowedResponseType(response)
             //           && isAllowedParamsCounts(originalRequest)
             && isAllowedResponseStatus(response)
 
         ) {
-            // 判断请求中不仅仅是包含Cookie
-            val hasAnyParams = originalRequest.hasParameters()
-            val hasNonCookieParams = originalRequest.parameters().any { it.type() != HttpParameterType.COOKIE }
-
-            return hasAnyParams && hasNonCookieParams
+            // 判断请求中不仅仅是包含Cookie（JSON 数组参数同样需要计入）
+            return getNonCookieParameterCount(originalRequest) > 0
         }
         return false
     }
@@ -162,24 +165,67 @@ class RequestResponseUtils {
     }
 
     fun isAllowedParamsCounts(request: HttpRequest): Boolean {
-        val nonCookieParamCount = request.parameters().count { it.type() != HttpParameterType.COOKIE }
+        val nonCookieParamCount = getNonCookieParameterCount(request)
         return nonCookieParamCount >= 1 && nonCookieParamCount <= configs.maxAllowedParameterCount
+    }
+
+    /**
+     * 取得请求体中的 JSON 叶子参数（包含数组元素）。
+     * 解析失败时返回 null，调用方可回退到 Montoya 自带参数解析。
+     */
+    private fun getJsonLeafParameters(request: HttpRequest): List<JsonLeafParameter>? {
+        if (request.contentType() != ContentType.JSON) return null
+        val requestString = request.toString()
+        val offset = request.bodyOffset()
+        if (offset < 0 || offset > requestString.length) return null
+        return JsonBodyParser.parse(requestString.substring(offset))?.leaves
+    }
+
+    /**
+     * 取得请求中的参数个数，不包含Cookie参数
+     */
+    fun getNonCookieParameterCount(request: HttpRequest): Int {
+        val parameters = request.parameters()
+        val nonJsonCount = parameters.count {
+            it.type() != HttpParameterType.COOKIE && it.type() != HttpParameterType.JSON
+        }
+        if (request.contentType() == ContentType.JSON) {
+            val jsonCount = getJsonLeafParameters(request)?.size
+                ?: parameters.count { it.type() == HttpParameterType.JSON }
+            return nonJsonCount + jsonCount
+        }
+        return nonJsonCount + parameters.count { it.type() == HttpParameterType.JSON }
     }
 
     /**
      * 取得请求中的参数个数，不包含Cookie参数
      */
     fun getAllowedParamsCounts(request: HttpRequest): Int {
-        return request.parameters().count { it.type() != HttpParameterType.COOKIE }
+        return getNonCookieParameterCount(request)
     }
 
     fun calculateParameterHash(originalRequest: HttpRequest): String {
-        val parameters = originalRequest.parameters()
-            .filterNot { it.type().name == "COOKIE" }
-            .joinToString(separator = "|") {
-                "${originalRequest.url().split('?').first()}|${it.name()}|${it.type()}"
+        val baseUrl = originalRequest.url().split('?').first()
+        val parts = mutableListOf<String>()
+        val isJsonRequest = originalRequest.contentType() == ContentType.JSON
+        val montoyaParams = originalRequest.parameters().filterNot { it.type() == HttpParameterType.COOKIE }
+
+        montoyaParams.forEach { parameter ->
+            if (isJsonRequest && parameter.type() == HttpParameterType.JSON) return@forEach
+            parts.add("$baseUrl|${parameter.name()}|${parameter.type()}")
+        }
+
+        if (isJsonRequest) {
+            val jsonLeaves = getJsonLeafParameters(originalRequest)
+            if (jsonLeaves != null) {
+                jsonLeaves.forEach { parts.add("$baseUrl|${it.path}|JSON") }
+            } else {
+                montoyaParams.filter { it.type() == HttpParameterType.JSON }
+                    .forEach { parts.add("$baseUrl|${it.name()}|JSON") }
             }
-        return calculateMD5(parameters)
+        }
+
+        return calculateMD5(parts.joinToString("|"))
     }
 
     /**
@@ -195,30 +241,48 @@ class RequestResponseUtils {
         }
     }
 
-    fun markerTimeStatus(payload: String, requestResponse: HttpRequestResponse): String {
-        var responseTime = (requestResponse.timingData().get()
-            .timeBetweenRequestSentAndEndOfResponse()
-            .toMillis() / 1000.0).toString()
-        if (payload.contains("sleep", true)) {
-            if (responseTime > payload.split(
-                    "sleep(",
-                    ignoreCase = true
-                )[1].split(")")[0]
-            ) {
-                println(
-                    " \"${responseTime}\"  ${
-                        responseTime > payload.split(
-                            "sleep(",
-                            ignoreCase = true
-                        )[1].split(")")[0]
-                    }"
-                )
-                responseTime = "🤔 " + responseTime
-                println("存在时间注入！")
-                return responseTime
-            }
+    private val sleepDelayRegex = Regex("""(?i)\b(?:sleep|pg_sleep|dbms_lock\.sleep)\s*\(\s*(\d+(?:\.\d+)?)\s*\)""")
+    private val waitforDelayRegex = Regex("""(?i)\bwaitfor\s+delay\s+'(\d+):(\d+):(\d+)'""")
+
+    /**
+     * 从 payload 中解析延时类盲注期望的等待时间(ms)
+     * 支持 sleep(n) / pg_sleep(n) / dbms_lock.sleep(n) / waitfor delay 'hh:mm:ss'
+     */
+    fun parseTimeDelayMs(payload: String): Long? {
+        sleepDelayRegex.find(payload)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { seconds ->
+            return (seconds * 1000).toLong()
         }
-        return responseTime
+        waitforDelayRegex.find(payload)?.let { match ->
+            val hours = match.groupValues[1].toLongOrNull() ?: 0
+            val minutes = match.groupValues[2].toLongOrNull() ?: 0
+            val seconds = match.groupValues[3].toLongOrNull() ?: 0
+            return ((hours * 3600 + minutes * 60 + seconds) * 1000)
+        }
+        return null
+    }
+
+    /**
+     * 判断响应耗时是否满足延时盲注特征。
+     * 结合原始响应耗时作为基线，降低服务端本身较慢造成的误报。
+     */
+    fun isTimeBasedInjection(payload: String, elapsedMs: Long, baselineMs: Long? = null): Boolean {
+        val delayMs = parseTimeDelayMs(payload) ?: return false
+        if (delayMs <= 0) return false
+        val baseline = (baselineMs ?: 0L).coerceAtLeast(0L)
+        val required = maxOf(delayMs * 7 / 10, baseline + delayMs * 5 / 10)
+        return elapsedMs >= required
+    }
+
+    fun markerTimeStatus(payload: String, requestResponse: HttpRequestResponse): String {
+        val elapsedMs = runCatching {
+            requestResponse.timingData().get().timeBetweenRequestSentAndEndOfResponse().toMillis()
+        }.getOrNull() ?: return ""
+        val responseTime = elapsedMs / 1000.0
+        if (isTimeBasedInjection(payload, elapsedMs)) {
+            println("存在时间注入！ elapsed=${elapsedMs}ms payload=$payload")
+            return "🤔 $responseTime"
+        }
+        return responseTime.toString()
     }
 
 
@@ -408,7 +472,7 @@ class RequestResponseUtils {
 
         for ((param, originalStart, originalEnd) in parameterPositions) {
             // 检查参数名是否是分页或大小相关参数
-            if (isParameterNameSpecial(param.name())) {
+            if (isSpecialParameterName(param.name())) {
                 continue
             }
 
@@ -448,16 +512,7 @@ class RequestResponseUtils {
         return beforeChar == '"' && afterChar == '"'
     }
 
-    // 检查参数名称是否为特殊参数，如分页或大小相关参数
-    private fun isParameterNameSpecial(parameterName: String): Boolean {
-        val keywords = listOf(
-            "page",
-            "num",
-            "size",
-            "limit"
-        )
-        return keywords.any { keyword -> parameterName.contains(keyword, ignoreCase = true) }
-    }
+    // （已移至文件末尾的 top-level 函数 isSpecialParameterName）
 
     fun calculateMD5(input: String): String {
 //        val url = requestResponse.request().url().toString()
@@ -646,5 +701,16 @@ class RequestResponseUtils {
 
 fun main() {
 
+}
+
+// 检查参数名称是否为特殊参数，如分页或大小相关参数
+fun isSpecialParameterName(parameterName: String): Boolean {
+    val keywords = listOf(
+        "page",
+        "num",
+        "size",
+        "limit"
+    )
+    return keywords.any { keyword -> parameterName.contains(keyword, ignoreCase = true) }
 }
 

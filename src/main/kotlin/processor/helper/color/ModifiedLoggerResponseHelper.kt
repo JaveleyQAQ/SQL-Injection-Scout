@@ -7,24 +7,26 @@ import java.awt.Color
 object ModifiedLoggerResponseHelper {
 
     fun processEntries(logs: LogEntryModel) {
-        // 计算所有 diff 的重复次
-        val diffCountMap = calculateDiffCounts(logs.modifiedEntries)
+        synchronized(logs.modifiedEntries) {
+            // 计算所有 diff 的重复次
+            val diffCountMap = calculateDiffCounts(logs.modifiedEntries)
 
-        logs.modifiedEntries.forEach { entry ->
+            logs.modifiedEntries.forEach { entry ->
 
-            applySpecialRules(entry, logs.modifiedEntries)
-            if (entry.color[0] == null) {
-                val diffCount = diffCountMap[entry.diff] ?: 0
-                entry.color = ColorManager.determineColor(
-                    entry.diff,
-                    entry.payload.length,
-                    entry.status.toInt(),
-                    diffCount
-                )
+                applySpecialRules(entry, logs.modifiedEntries)
+                if (entry.color[0] == null) {
+                    val diffCount = diffCountMap[entry.diff] ?: 0
+                    entry.color = ColorManager.determineColor(
+                        entry.diff,
+                        entry.payload.length,
+                        entry.status.toInt(),
+                        diffCount
+                    )
+                }
             }
-        }
 
-        checkInteresting(logs)
+            checkInteresting(logs)
+        }
     }
 
     /**
@@ -70,8 +72,10 @@ object ModifiedLoggerResponseHelper {
 
     fun checkInteresting(logs: LogEntryModel): Boolean {
         // 只要存在漏洞 或 颜色不是灰，就是interesting
-        val isInteresting = logs.modifiedEntries.any {
-            it.vulnerability || (it.color.getOrNull(0) != null && it.color[0] != Color.LIGHT_GRAY)
+        val isInteresting = synchronized(logs.modifiedEntries) {
+            logs.modifiedEntries.any {
+                it.vulnerability || (it.color.getOrNull(0) != null && it.color[0] != Color.LIGHT_GRAY)
+            }
         }
         logs.interesting = isInteresting
         return isInteresting
