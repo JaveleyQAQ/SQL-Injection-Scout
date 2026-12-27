@@ -7,23 +7,37 @@ import burp.api.montoya.http.message.params.ParsedHttpParameter
 import burp.api.montoya.http.message.requests.HttpRequest
 import com.google.gson.JsonParser
 import config.Configs
+import utils.JsonBodyParser
+import utils.JsonLeafParameter
+import utils.ParsedJsonBody
 import utils.PayloadUpdateMode
 import utils.RequestResponseUtils
+import utils.appendPayloadToJsonLeaf
+import utils.escapeJsonStringContent
+import utils.isSpecialParameterName
+import utils.replaceAllJsonLeavesWithNull
+import utils.replaceJsonLeafWithNull
 import utils.withUpdatedContentLength
 import utils.withUpdatedParsedParameterValue
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * 一个由 FUZZ 参数生成的请求及其对应的参数名 / payload
+ */
+data class GeneratedRequest(
+    val request: HttpRequest,
+    val parameter: String,
+    val payload: String
+)
+
 object GenerateRequests {
-    private val hiddenParams = Configs.INSTANCE.hiddenParams
     private val configs = Configs.INSTANCE
     private val requestResponseUtils = RequestResponseUtils()
     private val uniqScannedParameters: MutableSet<String> =
         Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
-    private var requestPayloadMap: MutableMap<HttpRequest?, Pair<String, String>> =
-        ConcurrentHashMap() // 记录请求的参数和payload
 
-    fun processRequests(httpRequest: HttpRequest, tmpParametersMD5: String): List<HttpRequest> {
+    fun processRequests(httpRequest: HttpRequest, tmpParametersMD5: String): List<GeneratedRequest> {
         val newRequest = addHiddenParamsToHttpRequest(httpRequest)
         return generateRequestByPayload(newRequest, newRequest.parameters(), configs.payloads)
     }
@@ -37,14 +51,20 @@ object GenerateRequests {
 //            ContentType.MULTIPART -> HttpParameterType.MULTIPART_ATTRIBUTE
             else -> HttpParameterType.URL
         }
-        hiddenParams.forEach { params ->
+        // JSON 数组根节点无法通过 Burp 的参数接口添加对象字段，直接跳过隐藏参数
+        if (httpRequest.contentType() == ContentType.JSON &&
+            getRequestBody(httpRequest).trimStart().startsWith("[")
+        ) {
+            return httpRequest
+        }
+        configs.hiddenParams.forEach { params ->
             //解决添加隐藏参数与原有参数重复的问题
-            if (httpRequest.parameter(params,paramsType)==null){
+            if (httpRequest.parameter(params, paramsType) == null) {
                 hiddenHttpParameters.add(HttpParameter.parameter(params, generateRandomString(3), paramsType))
             }
         }
-        val newRequest = httpRequest.withAddedParameters(hiddenHttpParameters)
-        return newRequest
+        if (hiddenHttpParameters.isEmpty()) return httpRequest
+        return httpRequest.withAddedParameters(hiddenHttpParameters)
     }
 
     /**
@@ -54,48 +74,88 @@ object GenerateRequests {
         request: HttpRequest,
         parameters: List<ParsedHttpParameter>,
         payloads: List<String>,
-    ): List<HttpRequest> {
-        val requestListWithPayload = mutableListOf<HttpRequest>()
-        addEmptyJsonRequest(request, requestListWithPayload)
-        addAllParamsNullRequest(request, parameters, requestListWithPayload)
+    ): List<GeneratedRequest> {
+        val result = mutableListOf<GeneratedRequest>()
 
-        //参数处理
-        parameters.forEach { parameter ->
-            if (!isParameterShippable(parameter) && !isIgnoredParameters(parameter) && configs.nestedJsonParams != parameter.name() ) {
-                val parameterFlag = createParameterFlag(request, parameter)
-                if (uniqScannedParameters.add(parameterFlag)) {
-                    val currentPayloads: List<String> = preparePayloads(parameter.value(), payloads)
-                    currentPayloads.forEach { payload ->
-                        val mode = PayloadUpdateMode.APPEND
-                        if (payload == "null") PayloadUpdateMode.REPLACE else PayloadUpdateMode.APPEND
-                        val newRequest = addPayloadToRequestParam(request, parameter, payload, mode)
-                        requestListWithPayload.add(newRequest)
-                        requestPayloadMap[newRequest] = Pair(parameter.name(), payload)
-                    }
-                    // 插入null到单个参数,如果就一个参数 单独设置会和addAllParamsNullRequest重复
-                    if (configs.nullCheck && parameters.size >= 2) {
-                        val req = requestResponseUtils.replaceJsonParameterValueWithNull(request, parameter)
-                        requestListWithPayload.add(req)
-                        requestPayloadMap[req] = Pair(parameter.name(), "null")
+        val contentType = request.contentType()
+        val parsedJson: ParsedJsonBody? =
+            if (contentType == ContentType.JSON) JsonBodyParser.parse(getRequestBody(request)) else null
+        val jsonBody = if (parsedJson != null) getRequestBody(request) else ""
+        val jsonLeaves = parsedJson?.leaves ?: emptyList()
+
+        // 当自定义 JSON 解析成功时，JSON 参数由 jsonLeaves 处理，Montoya 的 JSON 参数不再重复处理
+        val nonJsonParameters =
+            if (parsedJson != null) parameters.filter { it.type() != HttpParameterType.JSON } else parameters
+        val totalScanParams = nonJsonParameters.count { it.type() != HttpParameterType.COOKIE } + jsonLeaves.size
+
+        addEmptyJsonRequest(request, parsedJson, result)
+        addAllParamsNullRequest(request, nonJsonParameters, parsedJson, jsonLeaves, result)
+
+        // 非 JSON 参数处理
+        nonJsonParameters.forEach { parameter ->
+            when {
+                isParameterShippable(parameter) -> {
+                    // Cookie 参数不测试
+                }
+
+                isIgnoredParameters(parameter) -> {
+                    // 忽略参数
+                }
+
+                parameter.type() != HttpParameterType.JSON && configs.nestedJsonParams == parameter.name() -> {
+                    processNestedJsonParameter(request, parameter, payloads, result)
+                }
+
+                else -> {
+                    val parameterFlag = createParameterFlag(request, parameter)
+                    if (uniqScannedParameters.add(parameterFlag)) {
+                        val currentPayloads: List<String> = preparePayloads(parameter.value(), payloads)
+                        currentPayloads.forEach { payload ->
+                            val mode =
+                                if (payload == "null") PayloadUpdateMode.REPLACE else PayloadUpdateMode.APPEND
+                            val newRequest = addPayloadToRequestParam(request, parameter, payload, mode)
+                            result.add(GeneratedRequest(newRequest, parameter.name(), payload))
+                        }
+                        // 插入null到单个参数,如果就一个参数 单独设置会和addAllParamsNullRequest重复
+                        if (configs.nullCheck && totalScanParams >= 2) {
+                            val req = requestResponseUtils.replaceJsonParameterValueWithNull(request, parameter)
+                            result.add(GeneratedRequest(req, parameter.name(), "null"))
+                        }
                     }
                 }
             }
-            else if (configs.nestedJsonParams == parameter.name()){
-                println("Parameter ${parameter.name()} ")
-                processNestedJsonParameter(request, parameter, payloads, requestListWithPayload)
+        }
+
+        // JSON 叶子参数处理（包含数组元素）
+        if (parsedJson != null) {
+            jsonLeaves.forEach { leaf ->
+                if (isIgnoredJsonLeaf(leaf)) return@forEach
+                if (isNestedJsonLeaf(leaf)) {
+                    processNestedJsonLeaf(request, jsonBody, leaf, payloads, totalScanParams, result)
+                } else {
+                    processJsonLeaf(request, jsonBody, leaf, payloads, totalScanParams, result)
+                }
             }
         }
 
-        return requestListWithPayload
-    }
-
-    fun getRequestPayloadMap(): MutableMap<HttpRequest?, Pair<String, String>> {
-        return requestPayloadMap
+        return result
     }
 
     fun cleanData() {
-        requestPayloadMap.clear()
         uniqScannedParameters.clear()
+    }
+
+    private fun getRequestBody(request: HttpRequest): String {
+        val requestString = request.toString()
+        val offset = request.bodyOffset()
+        return if (offset in 0..requestString.length) requestString.substring(offset) else ""
+    }
+
+    private fun replaceRequestBody(request: HttpRequest, newBody: String): HttpRequest {
+        val requestString = request.toString()
+        val offset = request.bodyOffset().coerceIn(0, requestString.length)
+        return HttpRequest.httpRequest(request.httpService(), requestString.substring(0, offset) + newBody)
+            .withUpdatedContentLength(true)
     }
 
     /**
@@ -122,23 +182,45 @@ object GenerateRequests {
         return configs.ignoreParams.contains(parameter.name().lowercase())
     }
 
+    private fun isIgnoredJsonLeaf(leaf: JsonLeafParameter): Boolean {
+        val candidates = mutableSetOf(
+            leaf.path.lowercase(),
+            leaf.keyName.lowercase()
+        )
+        // 支持忽略数组/嵌套路径中的字段名，例如 a.b[0] -> a / b
+        leaf.path.split('.').forEach { segment ->
+            val name = segment.substringBefore('[').lowercase()
+            if (name.isNotEmpty()) candidates.add(name)
+        }
+        return configs.ignoreParams.any { ignore ->
+            candidates.any { it.equals(ignore, ignoreCase = true) }
+        }
+    }
+
+    private fun isNestedJsonLeaf(leaf: JsonLeafParameter): Boolean {
+        val nestedKey = configs.nestedJsonParams
+        if (nestedKey.isBlank() || !leaf.isString) return false
+        return leaf.path == nestedKey || leaf.keyName == nestedKey
+    }
+
     /**
      * 创建参数flag，用于扫描去重筛选
      */
     private fun createParameterFlag(request: HttpRequest, parameter: ParsedHttpParameter): String {
         return "${request.path()}||${parameter.name()}||${parameter.type().name}"
     }
+
     /**
      * 将json请求设置为空json
      */
-    private fun addEmptyJsonRequest(request: HttpRequest, requestListWithPayload: MutableList<HttpRequest>) {
-        if (configs.nullCheck && request.contentType() == ContentType.JSON) {
-            val emptyRequest = HttpRequest.httpRequest(
-                request.httpService(),
-                "${request.toString().substring(0, request.bodyOffset())}{}"
-            ).withUpdatedContentLength()
-            requestListWithPayload.add(emptyRequest)
-            requestPayloadMap[emptyRequest] = Pair("{}", "{}")
+    private fun addEmptyJsonRequest(
+        request: HttpRequest,
+        parsedJson: ParsedJsonBody?,
+        result: MutableList<GeneratedRequest>
+    ) {
+        if (configs.nullCheck && request.contentType() == ContentType.JSON && parsedJson?.rootIsObject != false) {
+            val emptyRequest = replaceRequestBody(request, "{}")
+            result.add(GeneratedRequest(emptyRequest, "{}", "{}"))
         }
     }
 
@@ -148,17 +230,107 @@ object GenerateRequests {
     private fun addAllParamsNullRequest(
         request: HttpRequest,
         parameters: List<ParsedHttpParameter>,
-        requestListWithPayload: MutableList<HttpRequest>
+        parsedJson: ParsedJsonBody?,
+        jsonLeaves: List<JsonLeafParameter>,
+        result: MutableList<GeneratedRequest>
     ) {
-        // 所有参数值设置为 null
-        if (configs.nullCheck) {
-            val allValuesWithNull =
-                requestResponseUtils.replaceAllParameterValuesWithNull(request, parameters)
-                    .withUpdatedContentLength(true)
-            requestListWithPayload.add(allValuesWithNull)
-            requestPayloadMap[allValuesWithNull] = Pair("ALL param", "NULL")
+        if (!configs.nullCheck) return
+
+        var updatedRequest = request
+        if (parsedJson != null && jsonLeaves.isNotEmpty()) {
+            val body = getRequestBody(request)
+            val newBody = replaceAllJsonLeavesWithNull(body, jsonLeaves) { leaf ->
+                isSpecialParameterName(leaf.path) || isSpecialParameterName(leaf.keyName)
+            }
+            if (newBody != body) {
+                updatedRequest = replaceRequestBody(updatedRequest, newBody)
+            }
         }
 
+        val nullableParameters = parameters.filter { it.type() != HttpParameterType.COOKIE }
+        if (nullableParameters.isNotEmpty()) {
+            updatedRequest = requestResponseUtils.replaceAllParameterValuesWithNull(updatedRequest, nullableParameters)
+                .withUpdatedContentLength(true)
+        }
+
+        result.add(GeneratedRequest(updatedRequest, "ALL param", "NULL"))
+    }
+
+    /**
+     * 处理单个 JSON 叶子参数（支持数组元素）
+     */
+    private fun processJsonLeaf(
+        request: HttpRequest,
+        body: String,
+        leaf: JsonLeafParameter,
+        payloads: List<String>,
+        totalScanParams: Int,
+        result: MutableList<GeneratedRequest>
+    ) {
+        val flag = "${request.path()}||${leaf.path}||JSON"
+        if (!uniqScannedParameters.add(flag)) return
+
+        val currentPayloads = preparePayloads(leaf.value, payloads)
+        currentPayloads.forEach { payload ->
+            val newBody = if (payload == "null") {
+                replaceJsonLeafWithNull(body, leaf)
+            } else {
+                appendPayloadToJsonLeaf(body, leaf, payload)
+            }
+            result.add(GeneratedRequest(replaceRequestBody(request, newBody), leaf.path, payload))
+        }
+
+        if (configs.nullCheck && totalScanParams >= 2) {
+            val newBody = replaceJsonLeafWithNull(body, leaf)
+            result.add(GeneratedRequest(replaceRequestBody(request, newBody), leaf.path, "null"))
+        }
+    }
+
+    /**
+     * 处理嵌套 JSON 字符串参数
+     */
+    private fun processNestedJsonLeaf(
+        request: HttpRequest,
+        body: String,
+        leaf: JsonLeafParameter,
+        payloads: List<String>,
+        totalScanParams: Int,
+        result: MutableList<GeneratedRequest>
+    ) {
+        val innerBody = leaf.value
+        val innerParsed = JsonBodyParser.parse(innerBody)
+        if (innerParsed == null) {
+            processJsonLeaf(request, body, leaf, payloads, totalScanParams, result)
+            return
+        }
+
+        innerParsed.leaves.forEach { innerLeaf ->
+            if (isIgnoredJsonLeaf(innerLeaf)) return@forEach
+            val displayName = "${leaf.path}->${innerLeaf.path}"
+            val flag = "${request.path()}||$displayName||JSON"
+            if (!uniqScannedParameters.add(flag)) return@forEach
+
+            val currentPayloads = preparePayloads(innerLeaf.value, payloads)
+            currentPayloads.forEach { payload ->
+                val mutatedInner = if (payload == "null") {
+                    replaceJsonLeafWithNull(innerBody, innerLeaf)
+                } else {
+                    appendPayloadToJsonLeaf(innerBody, innerLeaf, payload)
+                }
+                val newBody = body.substring(0, leaf.contentStart) +
+                        escapeJsonStringContent(mutatedInner) +
+                        body.substring(leaf.contentEnd)
+                result.add(GeneratedRequest(replaceRequestBody(request, newBody), displayName, payload))
+            }
+
+            if (configs.nullCheck && totalScanParams >= 2) {
+                val mutatedInner = replaceJsonLeafWithNull(innerBody, innerLeaf)
+                val newBody = body.substring(0, leaf.contentStart) +
+                        escapeJsonStringContent(mutatedInner) +
+                        body.substring(leaf.contentEnd)
+                result.add(GeneratedRequest(replaceRequestBody(request, newBody), displayName, "null"))
+            }
+        }
     }
 
     /**
@@ -204,13 +376,13 @@ object GenerateRequests {
     }
 
     /**
-     * 嵌套json解析
+     * 嵌套json解析（用于非 JSON 内容类型中值为 JSON 字符串的参数）
      */
     private fun processNestedJsonParameter(
         request: HttpRequest,
         parameter: ParsedHttpParameter,
         payloads: List<String>,
-        requestListWithPayload: MutableList<HttpRequest>
+        result: MutableList<GeneratedRequest>
     ) {
         try {
             val rawParamValue = parameter.value().trim()
@@ -250,8 +422,9 @@ object GenerateRequests {
                                 PayloadUpdateMode.REPLACE
                             ).withUpdatedContentLength(true)
 
-                            requestListWithPayload.add(newRequest)
-                            requestPayloadMap[newRequest] = Pair("${parameter.name()}->$nestedKey", payload)
+                            result.add(
+                                GeneratedRequest(newRequest, "${parameter.name()}->$nestedKey", payload)
+                            )
                         }
                     }
                 }
@@ -260,6 +433,4 @@ object GenerateRequests {
             println("Nested JSON process failed for ${parameter.name()}: ${e.message}")
         }
     }
-
-
 }

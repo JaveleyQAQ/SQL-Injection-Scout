@@ -35,6 +35,7 @@ class DataPersistence(val api: MontoyaApi) {
             getInteger("maxAllowedParameterCount")?.let { config.maxAllowedParameterCount = it }
             getLong("randomCheckTimer")?.let { config.randomCheckTimer = it }
             getLong("fixedIntervalTime")?.let { config.fixedIntervalTime = it }
+            getLong("scanTimeout")?.let { config.scanTimeout = it }
             getString("neverScanRegex")?.let { config.neverScanRegex = it }
             getString("nestedJsonParams")?.let { config.nestedJsonParams = it }
 
@@ -59,6 +60,7 @@ class DataPersistence(val api: MontoyaApi) {
             setInteger("maxAllowedParameterCount", config.maxAllowedParameterCount)
             setLong("randomCheckTimer", config.randomCheckTimer)
             setLong("fixedIntervalTime", config.fixedIntervalTime)
+            setLong("scanTimeout", config.scanTimeout)
             setString("neverScanRegex", config.neverScanRegex ?: "")
             setString("nestedJsonParams", config.nestedJsonParams ?: "")
 
