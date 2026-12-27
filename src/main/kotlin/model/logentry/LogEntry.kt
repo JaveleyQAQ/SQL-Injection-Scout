@@ -19,14 +19,28 @@ import javax.swing.table.AbstractTableModel
 
 
 class LogEntry(val api: MontoyaApi) : AbstractTableModel() {
+    companion object {
+        const val FLAG_SQL_ERROR = "SQL Error"
+        const val FLAG_INTERESTING = "Interesting"
+        const val FLAG_SCANNING = "Scanning"
+        const val FLAG_MAX_PARAMS = "Max Params"
+        const val FLAG_SKIP_URL = "Skip URL"
+        const val FLAG_CLEAN = "Clean"
+    }
+
     private val entries = CopyOnWriteArrayList<LogEntryModel>()
     private val md5ToEntry = ConcurrentHashMap<String, LogEntryModel>()
     private val nextId = AtomicInteger(0)
-    private val columnNames = listOf("#", "Method", "Host", "Path", "Status", "Body Len", "MIME Type", "Flag")
+    private val columnNames = listOf("#", "Method", "Host", "Path", "Status", "Length", "MIME", "Flag")
 
     override fun getRowCount(): Int = entries.size
     override fun getColumnCount(): Int = columnNames.size
     override fun getColumnName(column: Int): String = columnNames[column]
+
+    override fun getColumnClass(columnIndex: Int): Class<*> = when (columnNames[columnIndex]) {
+        "#", "Status", "Length" -> Int::class.javaObjectType
+        else -> String::class.java
+    }
 
     @Synchronized
     private fun addEntry(
@@ -53,7 +67,7 @@ class LogEntry(val api: MontoyaApi) : AbstractTableModel() {
         val rowIndex = currentRowCount - 1
 
         SwingUtilities.invokeLater {
-            if (rowIndex in 0 until currentRowCount) {
+            if (rowIndex in 0 until entries.size) {
                 fireTableRowsInserted(rowIndex, rowIndex)
             }
         }
@@ -74,51 +88,61 @@ class LogEntry(val api: MontoyaApi) : AbstractTableModel() {
         if (rowIndex !in 0 until rowCount) return ""
         val entry = entries[rowIndex]
         return when (columnNames[columnIndex]) {
-            "#" -> entry.id
+            "#" -> entry.id + 1
             "Method" -> entry.method
             "Host" -> entry.host
             "Path" -> entry.path
-            "Status" -> entry.status
-            "Body Len" -> entry.bodyLength
-            "MIME Type" -> entry.mimeType
+            "Status" -> entry.status.toInt()
+            "Length" -> entry.bodyLength
+            "MIME" -> entry.mimeType
             "Flag" -> getFlagDisplay(entry)
             else -> ""
         }
     }
 
-    private fun getFlagDisplay(entry: LogEntryModel): String = when {
-        entry.hasVulnerability -> "\uD83D\uDD25"
-        entry.interesting -> "✓"
-        entry.isChecked -> " "
-        entry.comments == "Excessive Parameters" -> "Max Params"
-        entry.comments == "Matching Skip Regex URL" -> "Skip URL"
-        else -> "Scanning"
+    fun getFlagDisplay(entry: LogEntryModel): String = when {
+        entry.hasVulnerability -> FLAG_SQL_ERROR
+        entry.interesting -> FLAG_INTERESTING
+        entry.comments == "Excessive Parameters" -> FLAG_MAX_PARAMS
+        entry.comments == "Matching Skip Regex URL" -> FLAG_SKIP_URL
+        entry.isChecked -> FLAG_CLEAN
+        else -> FLAG_SCANNING
     }
 
     @Synchronized
     fun setVulnerability(parametersMD5: String, hasVulnerability: Boolean) {
         md5ToEntry[parametersMD5]?.let { entry ->
             entry.hasVulnerability = hasVulnerability
-            val rowIndex = entries.indexOf(entry)
-            if (rowIndex != -1) {
-                SwingUtilities.invokeLater {
-                    fireTableCellUpdated(rowIndex, columnNames.indexOf("Flag"))
-                }
-            }
+            notifyFlagUpdated(parametersMD5)
         }
     }
 
     fun setIsChecked(parametersMD5: String, isChecked: Boolean) {
         md5ToEntry[parametersMD5]?.let { entry ->
             entry.isChecked = isChecked
+            notifyFlagUpdated(parametersMD5)
+        }
+    }
+
+    fun notifyFlagUpdated(parametersMD5: String) {
+        md5ToEntry[parametersMD5]?.let { entry ->
             val rowIndex = entries.indexOf(entry)
-            SwingUtilities.invokeLater {
-                fireTableCellUpdated(rowIndex, columnNames.indexOf("Flag"))
+            if (rowIndex >= 0) {
+                val flagCol = columnNames.indexOf("Flag")
+                SwingUtilities.invokeLater {
+                    if (rowIndex < entries.size) {
+                        fireTableCellUpdated(rowIndex, flagCol)
+                    }
+                }
             }
         }
     }
 
     fun getEntry(parametersMD5: String): LogEntryModel? = md5ToEntry[parametersMD5]
+
+    fun getEntryByIndex(index: Int): LogEntryModel? = entries.getOrNull(index)
+
+    fun getAllEntriesSnapshot(): List<LogEntryModel> = entries.toList()
 
     fun clear() {
         entries.clear()

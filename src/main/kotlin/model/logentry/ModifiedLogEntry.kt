@@ -22,7 +22,7 @@ import kotlin.concurrent.Volatile
  */
 
 class ModifiedLogEntry(private val logEntry: LogEntry) : AbstractTableModel() {
-    private val columnNames = listOf("#", "parameter", "payload", "diff", "status", "time")
+    private val columnNames = listOf("#", "Parameter", "Payload", "Diff", "Status", "Time")
     private val configs = Configs.INSTANCE
     @Volatile
     private var cachedMD5: String? = null
@@ -82,6 +82,7 @@ class ModifiedLogEntry(private val logEntry: LogEntry) : AbstractTableModel() {
         try {
             ModifiedLoggerResponseHelper.processEntries(logs)
             val checkInteresting = ModifiedLoggerResponseHelper.checkInteresting(logs)
+            logEntry.notifyFlagUpdated(md5)
             println("All entries for MD5 $md5 have been added. is checkInteresting ? =$checkInteresting, entries=${logs.modifiedEntries.size}")
         } catch (e: Exception) {
             println("Finalize scan failed for MD5 $md5: ${e.message}")
@@ -105,24 +106,40 @@ class ModifiedLogEntry(private val logEntry: LogEntry) : AbstractTableModel() {
         val entries = entry.modifiedEntries
 
         return synchronized(entries) { // 确保线程安全
-            if (rowIndex < 0 || rowIndex >= rowCount) return ""
+            if (rowIndex < 0 || rowIndex >= entries.size) return ""
             val modifiedEntry = entries[rowIndex]
             when (columnNames[columnIndex]) {
-                "#" -> rowIndex  // 0 开始
-                "parameter" -> modifiedEntry.parameter
-                "payload" -> modifiedEntry.payload
-                "diff" -> modifiedEntry.diff
-                "status" -> modifiedEntry.status
-                "time" -> modifiedEntry.time
+                "#" -> rowIndex + 1  // 1-based like main table
+                "Parameter" -> modifiedEntry.parameter
+                "Payload" -> modifiedEntry.payload
+                "Diff" -> modifiedEntry.diff
+                "Status" -> modifiedEntry.status.toInt()
+                "Time" -> modifiedEntry.time
                 else -> ""
             }
         }
     }
 
-    fun setCurrentEntry(md5: String) {
+    fun setCurrentEntry(md5: String?) {
         if (cachedMD5 != md5) {
             cachedMD5 = md5
+            currentRow = -1
             fireTableDataChanged()
+        }
+    }
+
+    fun clearSelection() {
+        if (cachedMD5 != null || currentRow != -1) {
+            cachedMD5 = null
+            currentRow = -1
+            fireTableDataChanged()
+        }
+    }
+
+    fun removeEntry(md5: String) {
+        entryCompletionCounters.remove(md5)
+        if (cachedMD5 == md5) {
+            clearSelection()
         }
     }
 
@@ -158,6 +175,7 @@ class ModifiedLogEntry(private val logEntry: LogEntry) : AbstractTableModel() {
             try {
                 ModifiedLoggerResponseHelper.processEntries(logEntryModel)
                 ModifiedLoggerResponseHelper.checkInteresting(logEntryModel)
+                logEntry.notifyFlagUpdated(md5)
                 SwingUtilities.invokeLater { fireTableDataChanged() }
             } catch (e: Exception) {
                 println("Color late entry failed for MD5 $md5: ${e.message}")
