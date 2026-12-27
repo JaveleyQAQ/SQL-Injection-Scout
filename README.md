@@ -4,21 +4,43 @@ SQL Injection Scout 是一个用于 Burp Suite 的扩展，专为帮助安全研
 
 ---
 
+## ✨ 新版本亮点（Burp 2026.12+ 原生风格 UI 重构）
+
+- **贴合 Burp Suite 2026.12+ 原生视觉与双主题适配**：基于 `UIManager` 与 Burp 原生主题机制重构界面，自动跟随 Burp **Light / Dark Mode** 切换，告别刺眼高饱和色块。
+- **高效紧凑的经典三栏布局**：完整保留「左上主日志 / 右上 Fuzz 结果 / 下方 Request & Response」工作流，压缩顶栏与行高并优先将横向宽度分配给 `Path` 列；底部支持一键 **`Send to Repeater`** 及 **左右 / 上下分屏切换**。
+- **顶部常驻快捷控制条**：在 `Logs` 界面即可直接一键启停 **`Scanning: ON / PAUSED`**，并快速切换 **`Scope` / `Proxy` / `Repeater`**，与 `Settings` 配置双向实时同步并自动持久化。
+- **日志状态过滤与实时搜索**：新增 `All` / `SQL Error` / `Interesting` / `Scanning` / `Skipped` 状态筛选胶囊、即时关键词搜索与一键 `Clear`（清空历史并同步重置编辑器）。
+- **低疲劳 Fuzz 语义高亮**：Fuzz 结果表采用左侧 3px 语义色条 + 柔和行底色 + `Diff` 徽章展示，SQL 报错 / 5xx / 结构性差异 / 忽略项层次清晰。
+- **全新双栏 `Settings` 配置页**：移除旧版深色横幅，重组为卡片化参数配置区与统一 6 合 1 词表编辑器（已整合 `Hidden Params`），附内联说明、实时行数统计与自动保存。
+
+---
+
+## ⚠️ 环境与 Burp 版本要求
+
+| 项目 | 要求说明 |
+| --- | --- |
+| **Burp Suite 最低版本** | **Burp Suite 2024.11 及以上**（基于 Montoya API `2024.11` 构建，不支持 2023 及更早版本或旧版 Legacy Extender API） |
+| **Burp Suite 推荐版本** | **Burp Suite 2026.12 及以上**（界面按 Burp 2026.12+ 原生 UI 规范设计，可获得最佳视觉融合与深浅色主题体验） |
+| **Burp 版本差异** | 支持 **Professional / Community**；其中 **Dashboard Issue 自动上报** 需 Professional 版，Community 版仍可完整使用 `SQL Scout` 面板的扫描、高亮与筛选功能 |
+| **运行 / 构建 JDK** | Burp 2024.11+ 内置 JRE 可直接加载运行；如需自行源码编译构建，本地需 **JDK 21** |
+
+---
+
 ## 💯 功能特性
 
 - **被动/主动检测SQL**：支持对除`OPTIONS`外的所有请求的参数进行 `FUZZ` 测试，支持 `XML`、`JSON`、`FORM`等表单数据格式。
 - **最小化探测**：通过最小化的 `payload` 探测，减少对目标的影响。
-- **`Flag`响应差异分析**：对响应进行 `diff` 分析，自动标记无趣（灰色）和有趣（绿色）的响应。
-    - **✅：标记为值得进一步分析的响应。**
-    - **🔥：标记为存在Sql注入**
-    - **`Error`：标记为检测到`SQL Error`信息存在`Response`中**
-    - **`Max Params`：标记为请求参数大于配置数**
-    - **`Skip URL`：匹配配置中绕过的URL规则**
-      - ....
+- **`Flag`响应差异分析**：对响应进行 `diff` 分析，自动区分高危报错、有趣差异与无趣响应：
+    - **`SQL Error`**：检测到 SQL 语法/数据库报错或时间盲注特征（高危红字标记并上报 Dashboard Issue）
+    - **`Interesting`**：检测到值得进一步分析的响应长度或结构性差异
+    - **`Scanning`**：正在异步执行 FUZZ 检测中
+    - **`Max Params`**：请求参数数量超过配置上限，已跳过扫描
+    - **`Skip URL`**：命中配置中绕过的 URL 正则规则
+    - **`Clean`**：扫描完成且未发现异常差异
       - **判断原理**：假设页面参数为反射类型，通过比较 `payload` 和 `diff` 的长度，相同则认为无趣。
-      - **重复内容过滤**：对绿色标记的分组进行进一步分析，出现`6`次以上重复的 `diff` 被标记为无趣。
-      - **结果排序**：根据颜色对最终结果进行排序展示。
-- **自动匹配并标记差异**：在扫描页面的响应中自动匹配 `diff` 结果，默认取第一处的差异。
+      - **重复内容过滤**：对有趣差异分组进行进一步分析，出现`6`次以上重复的 `diff` 自动降权为无趣。
+      - **结果排序**：根据严重级别与颜色优先级对 Fuzz 结果自动排序展示。
+- **自动匹配并标记差异**：在扫描页面的响应中自动匹配 `diff` 结果，默认定位并高亮第一处差异。
 - **正则匹配**：正则匹配无需扫描的`URL`
 - **内置范围**：支持内置的 `scope` 范围设置。
 - **延时扫描**：支持固定抖动+随机抖动发包检测，更精准规避 `WAF`。
@@ -32,7 +54,7 @@ SQL Injection Scout 是一个用于 Burp Suite 的扩展，专为帮助安全研
 - **Dashboard 联动**：检测到 SQL 错误时上报至 Burp Suite Issue，并在 `SQL Scout` 标签页显示未读高亮提示
 ## ✅️ 安装
 
-1. 确保已安装 [Burp Suite](https://portswigger.net/burp)。
+1. 确保已安装符合版本要求的 [Burp Suite](https://portswigger.net/burp)（**最低 `2024.11+`，推荐 `2026.12+`**），本地源码构建需安装 **JDK 21**。
 2. 下载或克隆此项目到本地:
    ```bash
    git clone  https://github.com/JaveleyQAQ/SQL-Injection-Scout.git
@@ -43,17 +65,16 @@ SQL Injection Scout 是一个用于 Burp Suite 的扩展，专为帮助安全研
    ./gradlew shadowJar
    ```
 4. 在 `Burp Suite` 中加载生成的 `JAR` 文件：
-    - 打开 `Burp Suite`，导航到 `Extender` -> `Extensions`。
+    - 打开 `Burp Suite`，导航到 `Extensions` -> `Installed`。
     - 点击 `Add` 按钮，选择生成的 `JAR` 文件（位于 `build/libs` 目录下）。
 
 ## 🥰  使用指南
 
-1. 启动 Burp Suite 并确保 SQL Injection Scout 扩展已加载。
-2. 在 `Extender` 选项卡中，找到 SQL Injection Scout 并打开其配置面板。
-3. 根据需要调整参数和模式设置。
-   ![img_1.png](src/main/resources/img_2.png)
-4. 使用 Burp Suite 的代理、扫描器等功能进行测试，SQL Injection Scout 将自动应用配置并提供结果。
-   ![img_2.png](src/main/resources/img_1.png)
+1. 启动 Burp Suite 并确保 SQL Injection Scout 扩展已加载，切换到顶部的 `SQL Scout` 标签页。
+2. 切换到 `Settings` 子标签按需调整扫描策略、限速参数与词表（配置实时自动保存）：
+   ![SQL Scout Settings](docs/images/ui-settings.jpg)
+3. 在 `Logs` 子标签通过顶部快捷控制条启停扫描或切换流量来源（`Scope / Proxy / Repeater`），点击左侧主日志查看右侧 Fuzz 结果与底部 Request / Response 差异定位：
+   ![SQL Scout Logs](docs/images/ui-logs.jpg)
 ## 🔖 待办事项
 > 先画饼
 
